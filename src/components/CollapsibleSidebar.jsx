@@ -3,23 +3,12 @@ import { motion, AnimatePresence } from 'framer-motion'
 import {
   Menu,
   X,
-  LayoutDashboard,
-  FileText,
-  TableProperties,
   UploadCloud,
-  Crosshair,
-  Users2,
-  Database,
-  Activity,
-  Fuel,
-  SlidersHorizontal,
-  Bell,
-  HeartPulse,
-  Award,
-  Sparkles,
+  ShieldAlert,
+  Settings,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { ROLES, ROLE_LABELS } from '../constants/auth'
+import { ROLES } from '../constants/auth'
 
 export function CollapsibleSidebar({
   isOpen,
@@ -29,7 +18,6 @@ export function CollapsibleSidebar({
 }) {
   const { profile, role, hasRole } = useAuth()
   const isAdmin = hasRole([ROLES.ADMIN])
-  const isManager = hasRole([ROLES.MANAGER])
 
   return (
     <AnimatePresence>
@@ -95,52 +83,10 @@ export function CollapsibleSidebar({
               </div>
             </div>
 
-            {/* Sidebar Content Area */}
+            {/* Sidebar Content Area: Only "Data Management" Tab (Restricted to Admin) */}
             <div className="flex-1 p-4 overflow-y-auto flex flex-col justify-between gap-4">
               <div className="space-y-4">
                 
-                {/* 1. MAIN NAVIGATION */}
-                <div>
-                  <div className="px-2 mb-2 flex items-center justify-between">
-                    <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 font-mono">
-                      OPERATIONAL VIEWS
-                    </span>
-                  </div>
-                  <div className="space-y-1">
-                    {[
-                      { id: 'Home', label: 'Home Dashboard', icon: LayoutDashboard },
-                      { id: 'Daily Sales Report', label: 'Daily Sales Report', icon: FileText },
-                      { id: 'Stride Report', label: 'Stride Report', icon: Award },
-                      { id: 'Milestone Report', label: 'Milestone Report', icon: Crosshair },
-                      { id: 'Summary Report', label: 'Summary Report', icon: TableProperties },
-                      { id: 'All Schemes', label: 'All Schemes & Incentives', icon: Sparkles },
-                    ].map((tab) => {
-                      const Icon = tab.icon
-                      const isActive = activeTab === tab.id
-                      return (
-                        <button
-                          key={tab.id}
-                          onClick={() => {
-                            setActiveTab(tab.id)
-                            setIsOpen(false)
-                          }}
-                          className={`w-full px-3 py-2 rounded-lg text-[12.5px] font-medium transition-all flex items-center justify-between cursor-pointer ${
-                            isActive
-                              ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white font-medium shadow-xs'
-                              : 'text-slate-600 hover:text-amber-700 hover:bg-amber-50/60'
-                          }`}
-                        >
-                          <div className="flex items-center gap-2.5">
-                            <Icon className={`w-4 h-4 ${isActive ? 'text-white' : 'text-slate-400'}`} />
-                            <span>{tab.label}</span>
-                          </div>
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-
-                {/* 2. ADMINISTRATION MODULES */}
                 {isAdmin && (
                   <div>
                     <div className="px-2 mb-2 flex items-center justify-between">
@@ -158,38 +104,58 @@ export function CollapsibleSidebar({
                           setActiveTab('Data Management')
                           setIsOpen(false)
                         }}
-                        className={`w-full px-3 py-2 rounded-lg text-xs font-medium transition-all flex items-center justify-between cursor-pointer ${
+                        className={`w-full px-3 py-2.5 rounded-xl text-[12.5px] sm:text-[13px] transition-all flex items-center justify-between cursor-pointer ${
                           activeTab === 'Data Management'
-                            ? 'bg-slate-900 text-white font-semibold'
-                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                            ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white font-medium shadow-xs'
+                            : 'text-slate-700 hover:text-amber-800 hover:bg-amber-50/60 font-normal'
                         }`}
                       >
                         <div className="flex items-center gap-2.5">
-                          <UploadCloud className="w-4 h-4 text-amber-500" />
-                          <span>Data Management (Excel)</span>
+                          <UploadCloud
+                            className={`w-4 h-4 ${
+                              activeTab === 'Data Management' ? 'text-white' : 'text-amber-600'
+                            }`}
+                          />
+                          <span className="font-medium tracking-tight">Data Management</span>
                         </div>
-                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200">
-                          Import
+                        <span
+                          className={`text-[9.5px] font-semibold px-2 py-0.5 rounded ${
+                            activeTab === 'Data Management'
+                              ? 'bg-white/20 text-white border border-white/30'
+                              : 'bg-amber-100/70 text-amber-900 border border-amber-200'
+                          }`}
+                        >
+                          Control
                         </span>
                       </button>
 
                       <button
                         onClick={() => {
-                          setActiveTab('Supabase Health')
+                          setActiveTab('Setting')
                           setIsOpen(false)
                         }}
-                        className={`w-full px-3 py-2 rounded-lg text-xs font-medium transition-all flex items-center justify-between cursor-pointer ${
-                          activeTab === 'Supabase Health'
-                            ? 'bg-slate-900 text-white font-semibold'
-                            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100'
+                        className={`w-full px-3 py-2.5 rounded-xl text-[12.5px] sm:text-[13px] transition-all flex items-center justify-between cursor-pointer ${
+                          activeTab === 'Setting'
+                            ? 'bg-gradient-to-r from-amber-500 to-orange-600 text-white font-medium shadow-xs'
+                            : 'text-slate-700 hover:text-amber-800 hover:bg-amber-50/60 font-normal'
                         }`}
                       >
                         <div className="flex items-center gap-2.5">
-                          <Database className="w-4 h-4 text-emerald-500" />
-                          <span>Supabase Health & RLS</span>
+                          <Settings
+                            className={`w-4 h-4 ${
+                              activeTab === 'Setting' ? 'text-white' : 'text-amber-600'
+                            }`}
+                          />
+                          <span className="font-medium tracking-tight">Setting</span>
                         </div>
-                        <span className="text-[9px] font-bold px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-                          Live
+                        <span
+                          className={`text-[9.5px] font-semibold px-2 py-0.5 rounded ${
+                            activeTab === 'Setting'
+                              ? 'bg-white/20 text-white border border-white/30'
+                              : 'bg-amber-100/70 text-amber-900 border border-amber-200'
+                          }`}
+                        >
+                          Admin
                         </span>
                       </button>
                     </div>

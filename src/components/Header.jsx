@@ -34,7 +34,7 @@ export default function Header({
   onExportPDF,
   isExportingPDF,
 }) {
-  const { profile, role, signOut, switchDemoRole } = useAuth()
+  const { profile, role, signOut } = useAuth()
   const [isProfileModalOpen, setIsProfileModalOpen] = useState(false)
   const [isNotificationOpen, setIsNotificationOpen] = useState(false)
 
@@ -288,40 +288,21 @@ export default function Header({
 
             <div>
               <p className="text-[11px] font-semibold text-slate-400 uppercase tracking-wider mb-2">
-                Switch Test Role Persona (4 Enterprise Roles)
+                Authorized Portal Privileges
               </p>
-              <div className="space-y-2">
-                {[ROLES.ADMIN, ROLES.MANAGER, ROLES.MSR, ROLES.GUEST].map((r) => {
-                  const isActive = role === r
-                  return (
-                    <button
-                      key={r}
-                      onClick={() => {
-                        switchDemoRole(r)
-                        setIsProfileModalOpen(false)
-                      }}
-                      className={`w-full flex items-center justify-between p-3 rounded-xl border text-xs font-medium transition-all cursor-pointer ${
-                        isActive
-                          ? 'border-amber-500 bg-amber-50 text-amber-950 font-semibold shadow-2xs'
-                          : 'border-slate-200 hover:bg-slate-50 text-slate-700'
-                      }`}
-                    >
-                      <div className="flex flex-col text-left">
-                        <span className="font-semibold text-slate-900">{ROLE_LABELS[r]}</span>
-                        <span className="text-[11px] text-slate-500 font-normal">
-                          {r === ROLES.ADMIN
-                            ? 'Full database access + Can manage targets'
-                            : r === ROLES.MANAGER
-                            ? 'Operations view of all MSRs (Read-Only)'
-                            : r === ROLES.MSR
-                            ? 'Field sales - Locked strictly to own mapped mechanics'
-                            : 'Guest observer - Read-only view of all data'}
-                        </span>
-                      </div>
-                      {isActive && <CheckCircle2 className="w-4 h-4 text-amber-600 shrink-0" />}
-                    </button>
-                  )
-                })}
+              <div className="p-3 bg-slate-50 rounded-2xl border border-slate-200 space-y-1.5 text-xs text-slate-700">
+                <div className="flex items-center gap-2">
+                  <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
+                  <span>
+                    {role === ROLES.ADMIN
+                      ? 'Full Portal Access: Can manage targets, view all segments, and access Data Management.'
+                      : role === ROLES.MANAGER
+                      ? 'Operations Manager: Can view consolidated MSR performance across all segments (Read-Only).'
+                      : role === ROLES.MSR
+                      ? 'Field Sales MSR: Restricted to personal mapped mechanics and transaction performance.'
+                      : 'Guest Observer: Read-only observation across consolidated dashboard metrics.'}
+                  </span>
+                </div>
               </div>
             </div>
 

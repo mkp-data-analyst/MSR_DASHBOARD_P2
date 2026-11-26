@@ -25,6 +25,10 @@ import { IngestionLedgerView } from './views/IngestionLedgerView'
 import { SchemesAndTargetsView } from './views/SchemesAndTargetsView'
 import { RepsAndFleetNetworkView } from './views/RepsAndFleetNetworkView'
 import { SupabaseHealthView } from './views/SupabaseHealthView'
+import { DataManagementView } from './views/DataManagementView'
+import { SettingsView } from './views/SettingsView'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { ROLES } from './constants/auth'
 import {
   fetchMSRMonthlyReports,
   fetchMSRTransactions,
@@ -162,83 +166,85 @@ function MainDashboard() {
         </div>
       )}
 
-      {/* Main Content Area (FULL WIDTH EDGE-TO-EDGE, NO HUGE MARGINS) */}
+      {/* Main Content Area (Mobile-First Edge-to-Edge, Zero Unwanted Overflow) */}
       <main
         id="msr-main-container"
-        className="w-full px-4 sm:px-6 py-4 flex-1 flex flex-col gap-5"
+        className="w-full px-2.5 sm:px-4 md:px-6 py-2.5 sm:py-4 flex-1 flex flex-col gap-3.5 sm:gap-5 overflow-x-hidden"
       >
-        <AnimatePresence mode="wait">
-          <motion.div
-            key={activeTab}
-            initial={{ opacity: 0, y: 8 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -8 }}
-            transition={{ duration: 0.18 }}
-            className="w-full flex flex-col gap-5"
-          >
-            {/* 1. HOME DASHBOARD (MSR Performance Dashboard & Reporting System) */}
-            {activeTab === 'Home' && (
-              <HomePerformanceDashboard
-                onExportPDF={handleExportPDF}
-                isExportingPDF={isExportingPDF}
-              />
-            )}
+        <ErrorBoundary onReset={() => setActiveTab('Home')}>
+          <AnimatePresence mode="wait">
+            <motion.div
+              key={activeTab}
+              initial={{ opacity: 0, y: 8 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -8 }}
+              transition={{ duration: 0.18 }}
+              className="w-full flex flex-col gap-5"
+            >
+              {/* 1. HOME DASHBOARD (MSR Performance Dashboard & Reporting System) */}
+              {activeTab === 'Home' && (
+                <HomePerformanceDashboard
+                  onExportPDF={handleExportPDF}
+                  isExportingPDF={isExportingPDF}
+                />
+              )}
 
-            {/* 2. DAILY SALES REPORT (Granular Ingestion Ledger) */}
-            {activeTab === 'Daily Sales Report' && (
-              <IngestionLedgerView
-                transactions={transactions}
-                onOpenExcelModal={() => setIsExcelModalOpen(true)}
-              />
-            )}
-
-            {/* 3. STRIDE REPORT (Field Representative & Territory Matrix) */}
-            {activeTab === 'Stride Report' && <RepsAndFleetNetworkView />}
-
-            {/* 4. MILESTONE REPORT (Targets Allocation & Minimum Margin Rules) */}
-            {activeTab === 'Milestone Report' && <SchemesAndTargetsView />}
-
-            {/* 5. SUMMARY REPORT (Recharts Visual Charts & Pacing Run-Rate) */}
-            {activeTab === 'Summary Report' && (
-              <ExecutiveOverviewView
-                reports={reports}
-                summary={summary}
-                transactions={transactions}
-                selectedDivision="ALL"
-              />
-            )}
-
-            {/* 6. ALL SCHEMES (Commercial Schemes & Payout Multipliers) */}
-            {activeTab === 'All Schemes' && <SchemesAndTargetsView />}
-
-            {/* 7. DATA MANAGEMENT (Excel Batch Ingestion) */}
-            {activeTab === 'Data Management' && (
-              <div className="space-y-4">
-                <div className="p-6 bg-white rounded-2xl border border-slate-200 shadow-xs">
-                  <h2 className="text-base font-bold text-slate-900 mb-1">
-                    Batch Data Importer
-                  </h2>
-                  <p className="text-xs text-slate-500 mb-4">
-                    Upload wholesale ERP workbooks (.xlsx or .csv) for client-side validation and Supabase chunked upsert.
-                  </p>
-                  <button
-                    onClick={() => setIsExcelModalOpen(true)}
-                    className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-amber-500 to-orange-600 text-white font-medium text-xs shadow-xs hover:from-amber-600 hover:to-orange-700 cursor-pointer transition-all"
-                  >
-                    Open Excel & CSV Ingestion Wizard
-                  </button>
-                </div>
+              {/* 2. DAILY SALES REPORT (Granular Ingestion Ledger) */}
+              {activeTab === 'Daily Sales Report' && (
                 <IngestionLedgerView
                   transactions={transactions}
                   onOpenExcelModal={() => setIsExcelModalOpen(true)}
                 />
-              </div>
-            )}
+              )}
 
-            {/* 8. SUPABASE HEALTH & RLS */}
-            {activeTab === 'Supabase Health' && <SupabaseHealthView />}
-          </motion.div>
-        </AnimatePresence>
+              {/* 3. STRIDE REPORT (Field Representative & Territory Matrix) */}
+              {activeTab === 'Stride Report' && <RepsAndFleetNetworkView />}
+
+              {/* 4. MILESTONE REPORT (Targets Allocation & Minimum Margin Rules) */}
+              {activeTab === 'Milestone Report' && <SchemesAndTargetsView />}
+
+              {/* 5. SUMMARY REPORT (Recharts Visual Charts & Pacing Run-Rate) */}
+              {activeTab === 'Summary Report' && (
+                <ExecutiveOverviewView
+                  reports={reports}
+                  summary={summary}
+                  transactions={transactions}
+                  selectedDivision="ALL"
+                />
+              )}
+
+              {/* 6. ALL SCHEMES (Commercial Schemes & Payout Multipliers) */}
+              {activeTab === 'All Schemes' && <SchemesAndTargetsView />}
+
+              {/* 7. DATA MANAGEMENT (MSR Master & Earn History Management - Admin Only) */}
+              {activeTab === 'Data Management' && (
+                (role?.toLowerCase() === 'admin' || role === ROLES.ADMIN) ? (
+                  <DataManagementView />
+                ) : (
+                  <div className="p-8 bg-white rounded-2xl border border-slate-200 text-center text-slate-500 shadow-2xs">
+                    <p className="text-sm font-semibold text-slate-800">Access Restricted</p>
+                    <p className="text-xs text-slate-400 mt-1">Data Management is restricted to Admin administrators.</p>
+                  </div>
+                )
+              )}
+
+              {/* 8. SETTING (Admin Only) */}
+              {activeTab === 'Setting' && (
+                ((role?.toLowerCase() === 'admin' || role === ROLES.ADMIN) && profile?.is_active !== false) ? (
+                  <SettingsView />
+                ) : (
+                  <div className="p-8 bg-white rounded-2xl border border-slate-200 text-center text-slate-500 shadow-2xs">
+                    <p className="text-sm font-semibold text-slate-800">Access Restricted</p>
+                    <p className="text-xs text-slate-400 mt-1">Setting is restricted to Admin accounts.</p>
+                  </div>
+                )
+              )}
+
+              {/* 9. SUPABASE HEALTH & RLS */}
+              {activeTab === 'Supabase Health' && <SupabaseHealthView />}
+            </motion.div>
+          </AnimatePresence>
+        </ErrorBoundary>
       </main>
 
       {/* Excel Ingestion Modal */}

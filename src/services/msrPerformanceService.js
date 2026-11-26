@@ -1,12 +1,12 @@
 /**
  * MSR Performance Dashboard & Reporting Service
- * 
- * Handles segment classification, activation rules, Supabase queries against
- * msr_earn_history_data and msr_master, target management, and aggregation.
+ *
+ * All heavy aggregation, segment classification, date parsing, Active Guru rules,
+ * role resolution, and pagination run server-side in PostgreSQL via Supabase RPCs.
+ * Never swallows database errors and never uses client-side full-table calculations.
  */
 
-import { supabase, isSupabaseConfigured } from './supabaseClient'
-import { ROLES } from '../constants/auth'
+import { supabase } from './supabaseClient.js'
 
 export const SEGMENTS = {
   PG_PART: 'PG PART',
@@ -38,383 +38,422 @@ export const SEGMENT_CONFIGS = [
   },
 ]
 
-// In-memory cache for msr_master (829 rows)
-let cachedMasterMap = null
-let cachedMasterList = null
-
-/**
- * 1. Segment Classification (Mandatory Mutually Exclusive Logic)
- * 
- * - PG PART: Source = 'Mobile' & CrossSellDistributorName <> 'BIW'
- * - PG6:     Source = 'Mobile' & CrossSellDistributorName = 'BIW' & ProductCode does NOT start with 'TMGO'
- * - TMGO:    Source = 'Mobile' & CrossSellDistributorName = 'BIW' & ProductCode starts with 'TMGO'
- */
-export function classifySegment(row) {
-  const source = (row.Source || row.source || '').trim().toLowerCase()
-  const crossSell = (row.CrossSellDistributorName || row.cross_sell_distributor_name || '').trim()
-  const productCode = (row.ProductCode || row.product_code || '').trim().toUpperCase()
-
-  if (source === 'mobile') {
-    if (crossSell !== 'BIW') {
-      return SEGMENTS.PG_PART
-    }
-    if (productCode.startsWith('TMGO')) {
-      return SEGMENTS.TMGO
-    }
-    return SEGMENTS.PG6
-  }
-
-  return 'OTHER'
-}
-
-/**
- * 2. Activation Logic
- * Active if SUM(PointsEarned) >= 300 AND COUNT(DISTINCT ParticipantCode) >= 5
- */
-export function evaluateActivation(pointsEarned, distinctParticipants) {
-  const points = Number(pointsEarned || 0)
-  const participants = Number(distinctParticipants || 0)
-  return points >= 300 && participants >= 5
-}
-
-/**
- * Date formatting helpers
- */
-export function formatDateToDDMMYYYY(date) {
-  const d = new Date(date)
-  if (isNaN(d.getTime())) return ''
-  const day = String(d.getDate()).padStart(2, '0')
-  const month = String(d.getMonth() + 1).padStart(2, '0')
-  const year = d.getFullYear()
-  return `${day}-${month}-${year}`
-}
-
-export function parseDDMMYYYYtoInput(str) {
-  if (!str) return ''
-  const parts = str.split('-')
-  if (parts.length === 3) {
-    if (parts[0].length === 4) return str // already YYYY-MM-DD
-    return `${parts[2]}-${parts[1]}-${parts[0]}` // DD-MM-YYYY -> YYYY-MM-DD
-  }
-  return str
-}
-
-export function parseInputDateToDDMMYYYY(str) {
-  if (!str) return ''
-  const parts = str.split('-')
-  if (parts.length === 3) {
-    if (parts[2].length === 4) return str // already DD-MM-YYYY
-    return `${parts[2]}-${parts[1]}-${parts[0]}` // YYYY-MM-DD -> DD-MM-YYYY
-  }
-  return str
-}
-
-export function getDatesInRange(startStr, endStr) {
-  const s = new Date(parseDDMMYYYYtoInput(startStr))
-  const e = new Date(parseDDMMYYYYtoInput(endStr))
-  const dates = []
-  let curr = new Date(s)
-  while (curr <= e) {
-    dates.push(formatDateToDDMMYYYY(curr))
-    curr.setDate(curr.getDate() + 1)
-  }
-  return dates
-}
-
-/**
- * Fetch and Cache msr_master Table
- * Returns Map<ParticipantCode, { msrName, mechanicName, garageName }>
- */
-export async function getMSRMasterMap() {
-  if (cachedMasterMap && cachedMasterList) {
-    return { map: cachedMasterMap, list: cachedMasterList }
-  }
-
-  try {
-    const { data, error } = await supabase.from('msr_master').select('*')
-    if (error) {
-      console.warn('[msrPerformanceService] msr_master query error:', error.message)
-      return { map: new Map(), list: [] }
-    }
-
-    const map = new Map()
-    const list = data || []
-    list.forEach((m) => {
-      const code = String(m.ParticipantCode || '').trim()
-      if (code) {
-        map.set(code, {
-          participantCode: code,
-          msrName: m['DSR/MSR Name'] ? m['DSR/MSR Name'].trim() : 'Unassigned MSR',
-          mechanicName: m['MECHANIC NAME'] || '',
-          garageName: m['MECHANIC GARAGE NAME'] || '',
-        })
-      }
-    })
-
-    cachedMasterMap = map
-    cachedMasterList = list
-    return { map, list }
-  } catch (err) {
-    console.error('[msrPerformanceService] getMSRMasterMap error:', err)
-    return { map: new Map(), list: [] }
-  }
-}
-
-/**
- * Get List of Unique MSR Names from msr_master
- */
-export async function getUniqueMSRNames() {
-  const { list } = await getMSRMasterMap()
-  const names = [...new Set(list.map((m) => m['DSR/MSR Name']?.trim()).filter(Boolean))]
-  return names.sort()
-}
-
-/**
- * Target Storage & Management
- * Targets are defined per MSR and per Segment.
- */
-const TARGETS_STORAGE_KEY = 'auto_xperts_msr_targets_v1'
-
-const DEFAULT_BENCHMARK_TARGETS = {
+export const DEFAULT_BENCHMARK_TARGETS = {
   [SEGMENTS.PG_PART]: {
     transactionTarget: 10,
-    activationTarget: 1,
+    activationTarget: 5,
     pointConsumptionTarget: 1000,
   },
   [SEGMENTS.PG6]: {
     transactionTarget: 5,
-    activationTarget: 1,
+    activationTarget: 3,
     pointConsumptionTarget: 500,
   },
   [SEGMENTS.TMGO]: {
     transactionTarget: 5,
-    activationTarget: 1,
+    activationTarget: 3,
     pointConsumptionTarget: 500,
   },
 }
 
-export function getMSRTargets() {
+/**
+ * Pure String Date Formatters (Never pass DD-MM-YYYY strings to new Date())
+ */
+export function formatISODateToDDMMYYYY(isoDate) {
+  if (!isoDate) return ''
+  const parts = String(isoDate).trim().split('-')
+  if (parts.length === 3 && parts[0].length === 4) {
+    return `${parts[2].padStart(2, '0')}-${parts[1].padStart(2, '0')}-${parts[0]}`
+  }
+  return String(isoDate)
+}
+
+export function formatDDMMYYYYToISO(ddmmyyyy) {
+  if (!ddmmyyyy) return ''
+  const parts = String(ddmmyyyy).trim().split('-')
+  if (parts.length === 3 && parts[2].length === 4) {
+    return `${parts[2]}-${parts[1].padStart(2, '0')}-${parts[0].padStart(2, '0')}`
+  }
+  if (parts.length === 3 && parts[0].length === 4) {
+    return String(ddmmyyyy).trim()
+  }
+  return ''
+}
+
+export function getTodayISODate() {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  const d = String(now.getDate()).padStart(2, '0')
+  return `${y}-${m}-${d}`
+}
+
+export function getCurrentCalendarMonthKey() {
+  const now = new Date()
+  const y = now.getFullYear()
+  const m = String(now.getMonth() + 1).padStart(2, '0')
+  return `${y}-${m}`
+}
+
+function formatSupabaseError(context, error) {
+  if (!error) return 'Unknown database error'
+  const msg = error.message || String(error)
+  if (
+    error.code === 'PGRST202' ||
+    msg.includes('Could not find the function') ||
+    msg.includes('schema cache')
+  ) {
+    return `Required database function or table is not yet initialized in Supabase (${msg}). Please apply the Home MSR SQL migration in the Supabase SQL Editor.`
+  }
+  console.error(`[msrPerformanceService] ${context}:`, error)
+  return msg
+}
+
+/**
+ * 1. Fetch distinct months present in public.msr_earn_history_data (role-scoped server-side)
+ */
+export async function fetchAvailableMonths() {
+  const { data, error } = await supabase.rpc('get_home_available_months')
+  if (error) {
+    throw new Error(formatSupabaseError('fetchAvailableMonths', error))
+  }
+  return (data || []).map((row) => ({
+    monthKey: row.month_key,
+    monthLabel: row.month_label,
+    startDate: row.start_date,
+    endDate: row.end_date,
+    rowCount: Number(row.row_count || 0),
+  }))
+}
+
+/**
+ * 2. Fetch available MSRs visible to the logged-in user (server-enforced)
+ */
+export async function fetchAvailableMSRs() {
+  const { data, error } = await supabase.rpc('get_home_available_msrs')
+  if (error) {
+    throw new Error(formatSupabaseError('fetchAvailableMSRs', error))
+  }
+  return (data || []).map((r) => r.msr_name).filter(Boolean)
+}
+
+/**
+ * 3. Fetch unique MSR names from msr_master (used by Data Management modals)
+ */
+export async function getUniqueMSRNames() {
   try {
-    const saved = localStorage.getItem(TARGETS_STORAGE_KEY)
-    if (saved) {
-      return JSON.parse(saved)
+    return await fetchAvailableMSRs()
+  } catch (err) {
+    console.warn('[msrPerformanceService] get_home_available_msrs fallback to paginated msr_master:', err.message)
+    const all = []
+    const pageSize = 1000
+    for (let page = 0; ; page++) {
+      const { data, error } = await supabase
+        .from('msr_master')
+        .select('"DSR/MSR Name"')
+        .range(page * pageSize, page * pageSize + pageSize - 1)
+      if (error) throw new Error(error.message)
+      if (!data || data.length === 0) break
+      all.push(...data)
+      if (data.length < pageSize) break
     }
-  } catch (e) {
-    console.warn('[msrPerformanceService] Target read error:', e)
-  }
-  return {}
-}
-
-export function saveMSRTargets(targets) {
-  try {
-    localStorage.setItem(TARGETS_STORAGE_KEY, JSON.stringify(targets))
-    return true
-  } catch (e) {
-    console.error('[msrPerformanceService] Target save error:', e)
-    return false
+    const set = new Set()
+    all.forEach((m) => {
+      const normalized = String(m['DSR/MSR Name'] || '')
+        .replace(/[\r\n\s]+/g, ' ')
+        .trim()
+        .toUpperCase()
+      if (normalized) set.add(normalized)
+    })
+    return [...set].sort()
   }
 }
 
-export function getTargetForMSR(msrName, segment) {
-  const allTargets = getMSRTargets()
-  const msrTargets = allTargets[msrName]
-  if (msrTargets && msrTargets[segment]) {
-    return msrTargets[segment]
+export function invalidateMasterCache() {
+  // No-op kept for backward compatibility with dataManagementService callers;
+  // all dashboard metrics now read live server-side state via RPCs.
+}
+
+/**
+ * 4. Fetch Home Segment Summary & MSR-Wise Performance Table via Server RPCs
+ * Note: Role and MSR identity are derived strictly inside Postgres from auth.jwt() -> public.profiles.
+ */
+export async function fetchHomeSegmentAndMSRData({
+  startDate,
+  endDate,
+  msrFilter = null,
+}) {
+  if (!startDate || !endDate) {
+    throw new Error('Start date and end date are required.')
   }
-  return DEFAULT_BENCHMARK_TARGETS[segment] || {
-    transactionTarget: 5,
-    activationTarget: 1,
-    pointConsumptionTarget: 500,
+
+  const rpcParams = {
+    p_start_date: startDate,
+    p_end_date: endDate,
+    p_msr_filter: msrFilter && msrFilter !== 'ALL' ? msrFilter : null,
+  }
+
+  const [summaryRes, msrRes] = await Promise.all([
+    supabase.rpc('get_home_segment_summary', rpcParams),
+    supabase.rpc('get_home_msr_performance', rpcParams),
+  ])
+
+  if (summaryRes.error) {
+    throw new Error(formatSupabaseError('get_home_segment_summary', summaryRes.error))
+  }
+  if (msrRes.error) {
+    throw new Error(formatSupabaseError('get_home_msr_performance', msrRes.error))
+  }
+
+  const summaryRows = summaryRes.data || []
+  const segmentSummaries = {
+    [SEGMENTS.PG_PART]: { totalTransactions: 0, totalActivation: 0, totalPoints: 0, totalSegmentRows: 0 },
+    [SEGMENTS.PG6]: { totalTransactions: 0, totalActivation: 0, totalPoints: 0, totalSegmentRows: 0 },
+    [SEGMENTS.TMGO]: { totalTransactions: 0, totalActivation: 0, totalPoints: 0, totalSegmentRows: 0 },
+  }
+
+  let totalFilteredRows = 0
+  let effectiveRole = null
+  let effectiveMSR = null
+
+  summaryRows.forEach((r) => {
+    totalFilteredRows = Number(r.total_filtered_rows || 0)
+    effectiveRole = r.effective_role || effectiveRole
+    effectiveMSR = r.effective_msr || effectiveMSR
+    if (segmentSummaries[r.segment]) {
+      segmentSummaries[r.segment] = {
+        segment: r.segment,
+        totalTransactions: Number(r.total_transactions || 0),
+        totalActivation: Number(r.total_activation || 0),
+        totalPoints: Number(r.total_points || 0),
+        totalSegmentRows: Number(r.total_segment_rows || 0),
+      }
+    }
+  })
+
+  const msrPerformanceRows = (msrRes.data || []).map((r) => {
+    const txTarget = Number(r.transaction_target || 0)
+    const txAchieved = Number(r.transaction_achieved || 0)
+    const actTarget = Number(r.activation_target || 0)
+    const actAchieved = Number(r.activation_achieved || 0)
+    const ptsTarget = Number(r.point_consumption_target || 0)
+    const ptsAchieved = Number(r.point_consumption_achieved || 0)
+
+    return {
+      id: r.id,
+      msrName: r.msr_name,
+      segment: r.segment,
+      transactionTarget: txTarget,
+      transactionAchieved: txAchieved,
+      transactionShortfall: Number(r.transaction_shortfall ?? Math.max(0, txTarget - txAchieved)),
+      transactionExceeded: Number(r.transaction_exceeded ?? Math.max(0, txAchieved - txTarget)),
+      activationTarget: actTarget,
+      activationAchieved: actAchieved,
+      activationShortfall: Number(r.activation_shortfall ?? Math.max(0, actTarget - actAchieved)),
+      activationExceeded: Number(r.activation_exceeded ?? Math.max(0, actAchieved - actTarget)),
+      isActive: actAchieved >= actTarget && actTarget > 0,
+      pointConsumptionTarget: ptsTarget,
+      pointConsumptionAchieved: ptsAchieved,
+      pointConsumptionShortfall: Number(r.point_consumption_shortfall ?? Math.max(0, ptsTarget - ptsAchieved)),
+      pointConsumptionExceeded: Number(r.point_consumption_exceeded ?? Math.max(0, ptsAchieved - ptsTarget)),
+    }
+  })
+
+  return {
+    totalFilteredRows,
+    segmentSummaries,
+    msrPerformanceRows,
+    effectiveRole,
+    effectiveMSR,
   }
 }
 
 /**
- * Primary Data Loader for Home Tab
- * Fetches transaction records for the given date or date range,
- * applies segment classification, joins with msr_master,
- * applies role gating, and computes all metrics.
- * 
- * @param {Object} options
- * @param {string|string[]} options.dates - 'DD-MM-YYYY' or array of 'DD-MM-YYYY'
- * @param {string} options.userRole - 'admin' | 'manager' | 'msr' | 'guest'
- * @param {string} [options.msrName] - Bound MSR name for MSR role
+ * 5. Server-Side Paginated Participant Purchase Details RPC (50 rows per page + search)
  */
-export async function fetchMSRPerformanceData({
-  dates = '23-11-2026',
-  userRole = ROLES.ADMIN,
-  boundMSRName = null,
+export async function fetchParticipantPurchasePage({
+  startDate,
+  endDate,
+  segment = SEGMENTS.PG_PART,
+  msrFilter = null,
+  search = '',
+  page = 1,
+  pageSize = 50,
 }) {
-  const dateList = Array.isArray(dates) ? dates : [dates]
-  const { map: masterMap, list: masterList } = await getMSRMasterMap()
-
-  // 1. Query Supabase msr_earn_history_data (with fallback to msr_earn_histroy_data)
-  let transactions = []
-  try {
-    let query = supabase
-      .from('msr_earn_history_data')
-      .select('TransactionDate, ParticipantCode, Participantname, ProductCode, ProductName, PointsEarned, CrossSellDistributorName, Source, City, GarageName')
-    
-    if (dateList.length === 1) {
-      query = query.eq('TransactionDate', dateList[0])
-    } else {
-      query = query.in('TransactionDate', dateList)
-    }
-
-    const { data, error } = await query
-    if (error) {
-      // Try alternative spelling
-      console.warn('[msrPerformanceService] Error with msr_earn_history_data, trying msr_earn_histroy_data:', error.message)
-      const alt = await supabase
-        .from('msr_earn_histroy_data')
-        .select('*')
-        .in('TransactionDate', dateList)
-      transactions = alt.data || []
-    } else {
-      transactions = data || []
-    }
-  } catch (err) {
-    console.error('[msrPerformanceService] Transaction fetch error:', err)
-    transactions = []
+  if (!startDate || !endDate) {
+    return { rows: [], totalCount: 0, page: 1, pageSize, totalPages: 1 }
   }
 
-  // 2. Classify and Enrich Transactions with MSR Mapping
-  const enrichedRows = []
-  transactions.forEach((tx) => {
-    const pCode = String(tx.ParticipantCode || '').trim()
-    const masterInfo = masterMap.get(pCode)
-    const msrName = masterInfo ? masterInfo.msrName : 'Unassigned / Direct'
-    const segment = classifySegment(tx)
+  const { data, error } = await supabase.rpc('get_home_participant_details', {
+    p_start_date: startDate,
+    p_end_date: endDate,
+    p_segment: segment,
+    p_msr_filter: msrFilter && msrFilter !== 'ALL' ? msrFilter : null,
+    p_search: search || '',
+    p_page: page,
+    p_page_size: pageSize,
+  })
 
-    // Role-based gating: If user is an MSR, filter strictly by their mapped MSR
-    if (userRole === ROLES.MSR || userRole === ROLES.DSR || userRole === ROLES.SALES_REP) {
-      if (boundMSRName && msrName.toLowerCase() !== boundMSRName.toLowerCase()) {
-        return // Exclude other MSRs' data
-      }
-    }
+  if (error) {
+    throw new Error(formatSupabaseError('get_home_participant_details', error))
+  }
 
-    enrichedRows.push({
-      ...tx,
-      participantName: tx.Participantname || masterInfo?.mechanicName || 'Unknown Mechanic',
-      garageName: tx.GarageName || masterInfo?.garageName || 'Unknown Garage',
-      msrName,
+  const list = data || []
+  const totalCount = list.length > 0 ? Number(list[0].total_count || 0) : 0
+  const rows = list.map((r) => ({
+    transactionNo: r.transaction_no,
+    TransactionDate: r.transaction_date,
+    ParticipantCode: r.participant_code,
+    participantCode: r.participant_code,
+    Participantname: r.participant_name,
+    participantName: r.participant_name,
+    garageName: r.garage_name,
+    City: r.city,
+    ProductCode: r.product_code,
+    ProductName: r.product_name,
+    segment: r.segment,
+    PointsEarned: Number(r.points_earned || 0),
+    pointsEarned: Number(r.points_earned || 0),
+    isGuruActive: Boolean(r.is_guru_active),
+    guruStatus: r.guru_status || (r.is_guru_active ? 'Active' : 'Close'),
+    msrName: r.msr_name,
+    Source: r.source,
+  }))
+
+  return {
+    rows,
+    totalCount,
+    page,
+    pageSize,
+    totalPages: Math.max(1, Math.ceil(totalCount / pageSize)),
+  }
+}
+
+/**
+ * 6. Full Paginated Export Helper (iterates server pages with zero arbitrary caps)
+ */
+export async function exportAllParticipantPurchases({
+  startDate,
+  endDate,
+  segment = SEGMENTS.PG_PART,
+  msrFilter = null,
+  search = '',
+}) {
+  const allRows = []
+  const batchSize = 200
+  let page = 1
+
+  while (true) {
+    const res = await fetchParticipantPurchasePage({
+      startDate,
+      endDate,
       segment,
-      pointsEarned: Number(tx.PointsEarned || 0),
+      msrFilter,
+      search,
+      page,
+      pageSize: batchSize,
     })
-  })
-
-  // 3. Aggregate Performance by MSR & Segment
-  const uniqueMSRs = [...new Set(masterList.map((m) => m['DSR/MSR Name']?.trim()).filter(Boolean))].sort()
-  
-  // Filter MSR list if role is MSR
-  const activeMSRsToProcess = (userRole === ROLES.MSR && boundMSRName)
-    ? uniqueMSRs.filter((m) => m.toLowerCase() === boundMSRName.toLowerCase())
-    : uniqueMSRs
-
-  const segmentMetrics = {
-    [SEGMENTS.PG_PART]: { totalTransactions: 0, totalActivation: 0, totalPoints: 0, participantsSet: new Set() },
-    [SEGMENTS.PG6]: { totalTransactions: 0, totalActivation: 0, totalPoints: 0, participantsSet: new Set() },
-    [SEGMENTS.TMGO]: { totalTransactions: 0, totalActivation: 0, totalPoints: 0, participantsSet: new Set() },
+    allRows.push(...res.rows)
+    if (allRows.length >= res.totalCount || res.rows.length < batchSize) {
+      break
+    }
+    page += 1
   }
 
-  // MSR-wise tracking map: msrMap[msrName][segment] = { points, participantsSet }
-  const msrAggregates = {}
-  activeMSRsToProcess.forEach((msr) => {
-    msrAggregates[msr] = {
-      [SEGMENTS.PG_PART]: { points: 0, participants: new Set() },
-      [SEGMENTS.PG6]: { points: 0, participants: new Set() },
-      [SEGMENTS.TMGO]: { points: 0, participants: new Set() },
+  return allRows
+}
+
+/**
+ * 7. Targets Management (Persisted in Supabase public.msr_targets with Admin-only RLS)
+ */
+export async function fetchMSRTargetsMap() {
+  const { data, error } = await supabase
+    .from('msr_targets')
+    .select('msr_name, segment, target_transaction, target_activation, target_points')
+
+  if (error) {
+    throw new Error(formatSupabaseError('fetchMSRTargetsMap', error))
+  }
+
+  const map = {}
+  ;(data || []).forEach((row) => {
+    const msr = String(row.msr_name || '').replace(/[\r\n\s]+/g, ' ').trim().toUpperCase()
+    if (!msr) return
+    if (!map[msr]) map[msr] = {}
+    map[msr][row.segment] = {
+      transactionTarget: Number(row.target_transaction || 0),
+      activationTarget: Number(row.target_activation || 0),
+      pointConsumptionTarget: Number(row.target_points || 0),
     }
   })
+  return map
+}
 
-  // Accumulate transactions
-  enrichedRows.forEach((row) => {
-    const { msrName, segment, participantCode, pointsEarned } = row
-    if (segmentMetrics[segment]) {
-      segmentMetrics[segment].totalPoints += pointsEarned
-      segmentMetrics[segment].participantsSet.add(participantCode)
-    }
+export async function upsertMSRTarget({
+  msrName,
+  segment,
+  transactionTarget,
+  activationTarget,
+  pointConsumptionTarget,
+}) {
+  const cleanMSR = String(msrName || '').replace(/[\r\n\s]+/g, ' ').trim().toUpperCase()
+  if (!cleanMSR) throw new Error('MSR name is required.')
+  if (![SEGMENTS.PG_PART, SEGMENTS.PG6, SEGMENTS.TMGO].includes(segment)) {
+    throw new Error(`Invalid segment: ${segment}`)
+  }
 
-    if (msrAggregates[msrName] && msrAggregates[msrName][segment]) {
-      msrAggregates[msrName][segment].points += pointsEarned
-      msrAggregates[msrName][segment].participants.add(participantCode)
-    }
-  })
+  const { data: authData } = await supabase.auth.getUser()
+  const payload = {
+    msr_name: cleanMSR,
+    segment,
+    target_transaction: Math.max(0, parseInt(transactionTarget, 10) || 0),
+    target_activation: Math.max(0, parseInt(activationTarget, 10) || 0),
+    target_points: Math.max(0, parseInt(pointConsumptionTarget, 10) || 0),
+    updated_by: authData?.user?.id || null,
+    updated_at: new Date().toISOString(),
+  }
 
-  // Set distinct transaction counts on segment summaries
-  Object.keys(segmentMetrics).forEach((seg) => {
-    segmentMetrics[seg].totalTransactions = segmentMetrics[seg].participantsSet.size
-  })
+  const { error } = await supabase
+    .from('msr_targets')
+    .upsert(payload, { onConflict: 'msr_name,segment' })
 
-  // 4. Build MSR-Wise Performance Table Rows (with Target, Achieved, Shortfall)
-  const msrPerformanceRows = []
+  if (error) {
+    throw new Error(formatSupabaseError('upsertMSRTarget', error))
+  }
+  return true
+}
 
-  activeMSRsToProcess.forEach((msr) => {
-    [SEGMENTS.PG_PART, SEGMENTS.PG6, SEGMENTS.TMGO].forEach((segment) => {
-      const stats = msrAggregates[msr][segment]
-      const actualPoints = stats.points
-      const actualTransactions = stats.participants.size
-      const isActive = evaluateActivation(actualPoints, actualTransactions)
-      const actualActivation = isActive ? 1 : 0
+export async function saveAllMSRTargetsBatch(targetsMap) {
+  const { data: authData } = await supabase.auth.getUser()
+  const userId = authData?.user?.id || null
+  const nowIso = new Date().toISOString()
 
-      // Increment total activations for segment
-      if (isActive && segmentMetrics[segment]) {
-        segmentMetrics[segment].totalActivation += 1
-      }
-
-      // Targets
-      const target = getTargetForMSR(msr, segment)
-      const transTarget = target.transactionTarget || 0
-      const actTarget = target.activationTarget || 0
-      const ptTarget = target.pointConsumptionTarget || 0
-
-      // Shortfall calculations: Shortfall = Target - Achieved (0 if Achieved >= Target)
-      const transShortfall = Math.max(0, transTarget - actualTransactions)
-      const actShortfall = Math.max(0, actTarget - actualActivation)
-      const ptShortfall = Math.max(0, ptTarget - actualPoints)
-
-      msrPerformanceRows.push({
-        id: `${msr}_${segment}`,
-        msrName: msr,
-        segment,
-        transactionTarget: transTarget,
-        transactionAchieved: actualTransactions,
-        transactionShortfall: transShortfall,
-        activationTarget: actTarget,
-        activationAchieved: actualActivation,
-        isActive,
-        activationShortfall: actShortfall,
-        pointConsumptionTarget: ptTarget,
-        pointConsumptionAchieved: actualPoints,
-        pointConsumptionShortfall: ptShortfall,
+  const rows = []
+  Object.entries(targetsMap || {}).forEach(([msr, segMap]) => {
+    const cleanMSR = String(msr || '').replace(/[\r\n\s]+/g, ' ').trim().toUpperCase()
+    if (!cleanMSR || cleanMSR === 'UNASSIGNED MSR') return
+    Object.entries(segMap || {}).forEach(([seg, vals]) => {
+      if (![SEGMENTS.PG_PART, SEGMENTS.PG6, SEGMENTS.TMGO].includes(seg)) return
+      rows.push({
+        msr_name: cleanMSR,
+        segment: seg,
+        target_transaction: Math.max(0, parseInt(vals?.transactionTarget, 10) || 0),
+        target_activation: Math.max(0, parseInt(vals?.activationTarget, 10) || 0),
+        target_points: Math.max(0, parseInt(vals?.pointConsumptionTarget, 10) || 0),
+        updated_by: userId,
+        updated_at: nowIso,
       })
     })
   })
 
-  return {
-    rawCount: transactions.length,
-    enrichedCount: enrichedRows.length,
-    segmentSummaries: {
-      [SEGMENTS.PG_PART]: {
-        segment: SEGMENTS.PG_PART,
-        totalTransactions: segmentMetrics[SEGMENTS.PG_PART].totalTransactions,
-        totalActivation: segmentMetrics[SEGMENTS.PG_PART].totalActivation,
-        totalPoints: segmentMetrics[SEGMENTS.PG_PART].totalPoints,
-      },
-      [SEGMENTS.PG6]: {
-        segment: SEGMENTS.PG6,
-        totalTransactions: segmentMetrics[SEGMENTS.PG6].totalTransactions,
-        totalActivation: segmentMetrics[SEGMENTS.PG6].totalActivation,
-        totalPoints: segmentMetrics[SEGMENTS.PG6].totalPoints,
-      },
-      [SEGMENTS.TMGO]: {
-        segment: SEGMENTS.TMGO,
-        totalTransactions: segmentMetrics[SEGMENTS.TMGO].totalTransactions,
-        totalActivation: segmentMetrics[SEGMENTS.TMGO].totalActivation,
-        totalPoints: segmentMetrics[SEGMENTS.TMGO].totalPoints,
-      },
-    },
-    msrPerformanceRows,
-    participantTransactions: enrichedRows,
-    availableMSRs: uniqueMSRs,
+  if (rows.length === 0) return true
+
+  const { error } = await supabase
+    .from('msr_targets')
+    .upsert(rows, { onConflict: 'msr_name,segment' })
+
+  if (error) {
+    throw new Error(formatSupabaseError('saveAllMSRTargetsBatch', error))
   }
+  return true
 }

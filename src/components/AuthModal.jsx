@@ -12,7 +12,7 @@ import {
   Sparkles,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { ROLES, ROLE_LABELS, DEMO_PROFILES } from '../constants/auth'
+import { ROLES, ROLE_LABELS } from '../constants/auth'
 import { isSupabaseConfigured } from '../services/supabaseClient'
 
 export function AuthModal({ isOpen, onClose }) {
@@ -286,7 +286,7 @@ export function AuthModal({ isOpen, onClose }) {
                     className="text-left p-2 rounded-xl border border-slate-200 hover:border-blue-300 hover:bg-blue-50/50 transition-all"
                   >
                     <p className="text-xs font-bold text-slate-800">{ROLE_LABELS[r]}</p>
-                    <p className="text-[10px] text-slate-500 truncate">{DEMO_PROFILES[r]?.email}</p>
+                    <p className="text-[10px] text-slate-500 truncate">{ROLE_LABELS[r]}</p>
                   </button>
                 ))}
               </div>

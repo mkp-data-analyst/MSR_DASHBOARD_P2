@@ -33,9 +33,9 @@ const PROMO_BANNERS = [
 
 export function BannerGrid({ onSelectBanner }) {
   return (
-    <section className="w-full">
-      {/* 4 equal-width rounded cards across desktop, responsive scroll on mobile */}
-      <div className="w-full grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
+    <section className="w-full overflow-hidden">
+      {/* Mobile-First: Swipeable horizontal track on mobile, 4-col grid on desktop */}
+      <div className="w-full flex overflow-x-auto scrollbar-none snap-x snap-mandatory gap-2.5 sm:grid sm:grid-cols-2 lg:grid-cols-4 sm:gap-3.5 pb-1 sm:pb-0">
         {PROMO_BANNERS.map((banner, index) => (
           <motion.div
             key={banner.id}
@@ -43,7 +43,7 @@ export function BannerGrid({ onSelectBanner }) {
             animate={{ opacity: 1, y: 0 }}
             transition={{ duration: 0.2, delay: index * 0.04 }}
             onClick={() => onSelectBanner && onSelectBanner(banner)}
-            className="group relative w-full bg-slate-900 border border-slate-200/90 rounded-2xl overflow-hidden shadow-2xs hover:shadow-md transition-all duration-200 cursor-pointer aspect-[16/9]"
+            className="group relative w-[75vw] max-w-[280px] sm:w-full sm:max-w-none shrink-0 snap-center bg-slate-900 border border-slate-200/90 rounded-xl sm:rounded-2xl overflow-hidden shadow-2xs hover:shadow-md transition-all duration-200 cursor-pointer aspect-[16/9]"
           >
             {banner.isDefBanner ? (
               // Distinct DEF Station Promotional Card (matching reference screenshot Card 4)

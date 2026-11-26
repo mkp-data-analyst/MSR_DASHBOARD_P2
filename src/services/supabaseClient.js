@@ -51,6 +51,7 @@ export const TABLES = {
   MSR_SALES_TRANSACTIONS: 'msr_sales_transactions',
   MSR_TARGETS: 'msr_targets',
   MSR_AUDIT_LOGS: 'msr_audit_logs',
+  UPLOAD_METADATA: 'upload_metadata',
   PROFILES: 'profiles',
 
   // Upstream Live DSR Tables from Phase 1 (for reference or federated queries)

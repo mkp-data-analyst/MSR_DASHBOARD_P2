@@ -15,7 +15,7 @@ import {
   BarChart3,
 } from 'lucide-react'
 import { useAuth } from '../context/AuthContext'
-import { ROLES, ROLE_LABELS, ROLE_COLORS, DEMO_PROFILES } from '../constants/auth'
+import { ROLES, ROLE_LABELS, ROLE_COLORS } from '../constants/auth'
 import { MSR_DIVISIONS, MSR_MONTHS } from '../constants/msrConstants'
 
 export function Navbar({
